@@ -237,3 +237,12 @@ jimscanner_coupang_listings (APPROVED, source upickb2b/ggsan, request_payload)
 - **공통(`lib/toss-categories.mjs`)**: `loadBeautyLeaves`/`loadAllLeaves` 추가, `resolveLeafByPath` 는 식품+뷰티 전체에서 찾음(카테고리 불일치 자동 재등록이 뷰티 추천 경로도 처리). 러너·감독 기본 sources 에 `wellroot,cmtstory` 추가.
 - **dry-run 14건**(클렌징폼·시트 마스크 10매·선크림 50g·샴푸 750ml·2종 세트·아이크림·바디로션·토너·헤어에센스·청결제·기능성샴푸·오 드 퍼퓸·트리트먼트·수딩젤) 전부 카테고리·옵션·고시 정상. 식품 2건 회귀 없음. **첫 실등록** 클렌징 팩투폼 100ml → 856591139(검수 결과는 아래).
 - **비전 판독(`scripts/toss-opts-vision.mjs`)**: 대표+상세(≤3장)를 폭 800·세로 1,600px 조각으로 잘라(bio77 상세는 2480x47542 한 장) 조각마다 Gemini 2.5 flash 에 "명시된 총 수량·1정 중량·총 내용량만 JSON"(1일 섭취량 제외, temperature 0). 조각 답을 모아 최빈 수량을 고르고 **1정 중량×수량 ≈ 총 내용량**(이미지 또는 쿠팡 itemName "48g 1개")이면 검증(high). 상충·중량 불일치는 low. 결과 `_workspace/toss-opts-vision-<날짜>.{json,md}`, `--apply` 가 high 만 `_workspace/toss-opts-overrides.json` 에 병합 → `toss-register.mjs` 가 `--opts` 없을 때 그 파일의 spid 값을 자동 옵션 대신 쓴다(러너 무변경, 다음 실행에서 OPTS_UNKNOWN 대신 등록). 옵션 문자열은 `개당 캡슐/정=60정;개당 수량=60정` 두 키를 함께 줘 템플릿에 있는 쪽이 잡히게 한다. 테스트 2건: 글루타치온 맥스 "375mg x 30포(11.25g)" → 개당 수량 30포, 비오틴 맥스 "800mg X 60캡슐(48g)" → 60캡슐, 둘 다 중량 검증 통과.
+
+### 3.8.7 추가(2026-12-02) — 매입처 품절 자동 판매중지 + 도매아토즈 첫 등록
+
+- **품절 미러(`scripts/lib/toss-stock-mirror.mjs`, 매시 Toss-Orders-Sync ⑥, 수동 `scripts/toss-stock-mirror.mjs [--dry]`)**: 매입처를 다시 조회하지 않고 쿠팡 재고 싱크가 남긴 `auto_paused`·`stock_status` 를 토스로 옮긴다. 품절 → 재고 0(SOLD_OUT), 재입고 → 재고 99(토스가 ≥ `msp_price_krw` 일 때만, 아니면 보류하고 운영일지 `toss-stock-mirror` 에 blocked). 사람이 내린 것·삭제·반려 리스팅은 양방향 모두 안 건드리고, 캠핑문은 옵션 단위 싱크가 따로 있어 제외.
+- **사람이 내린 리스팅은 토스에서 따로 내려야 한다**: 미러가 건드리지 않으므로 쿠팡에서 판매를 끝낼 때 토스 재고도 0 으로(2026-12-03 사장님 지시로 6건 처리).
+- **토스 목록 조회**: `GET /product-items/grouped-by-products` 는 pageSize 상한 50, 커서 파라미터 이름은 `nextCursor`(다른 이름은 무시되고 첫 쪽이 반복). 실제 판매 상태는 `productItems[].status.code`.
+- **도매아토즈 썸네일**: AI 로 다시 그리면 낱개 수가 바뀐다(핫식스 30캔 → 40여 캔) → `useAiThumb()` 로 도매아토즈는 공급처 원본 사진만 사용. 쿠팡 payload 의 대표 이미지가 404 면 `jimscanner_domeatoz_products.images`(매일 수집)로 대체.
+- **첫 등록 결과(12-02 밤)**: 6건 등록 → 통과 0 · "상품 정보 불일치" 자동 반려 2(프렌치카페는 쿠팡 데이터 11g / 상세 이미지 11.1g, 실론티는 원인 미확정) · 1시간 넘게 검수 대기 4. 결과가 나올 때까지 남은 26건은 보류(1건씩 검수 확인 후 다음).
+- **남은 구멍**: 토스의 도매아토즈 주문은 자동 결제진행이 막혀 있고(`order-server.mjs` 적립금 매입처는 쿠팡 주문만) 송장 추적도 건강산만 된다 → 수동 매입·송장 입력.

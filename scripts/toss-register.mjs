@@ -422,6 +422,9 @@ async function ensureDetailWidth(images, spid) {
   return { fixed, failed }
 }
 
+// 도매아토즈 대표 이미지는 흰 배경·문구 없는 묶음 사진이라 그대로 쓴다. AI 로 다시 그리면 낱개 수가 늘어난다(2026-12-02 핫식스 30캔 → 40여 캔) = 구성 허위 표시.
+const useAiThumb = (source) => source !== 'domeatoz' && !has('no-clean')
+
 async function ensureThumb(url, spid, { clean = true, strict = false } = {}) {
   // url 은 문자열 또는 후보 배열. 쿠팡 payload 에 저장된 ggsan CDN 경로가 나중에 404 가 되는 경우(2026-10-14 포스파티딜세린·NMN 3건, 공급처 이미지 교체)가
   // 있어 대표 → 쿠팡 CDN 사본 → ggsan 현재 페이지 대표 → 나머지 payload 이미지 순으로 받아지는 첫 이미지를 쓴다.
@@ -582,8 +585,10 @@ async function buildPayload(listing, refs) {
   const rep = (it.images || []).find((i) => i.imageType === 'REPRESENTATION') || (it.images || [])[0]
   if (!rep) throw new Error('대표 이미지 없음')
   // 대표 이미지 후보: payload 대표 → 쿠팡 CDN 사본 → ggsan 현재 페이지 대표(공급처가 이미지를 바꿔 옛 URL 이 404 인 경우) → 나머지 payload 이미지
-  const thumbSrcs = [rep.vendorPath, rep.cdnPath, ...(g?.images_main ?? []), ...(it.images || []).flatMap((i) => [i.vendorPath, i.cdnPath])]
-  const thumb = DRY ? { url: 'DRY-RUN(썸네일 생략)', note: 'dry: 생성 생략' } : await ensureThumb(thumbSrcs, listing.seller_product_id)
+  // 도매아토즈도 공급사가 대표 이미지를 바꾸면 옛 주소가 404(2026-12-02 핫식스·칠성사이다·코카콜라) → 매일 수집하는 상품표의 현재 이미지로 대체
+  const dzImages = listing.source === 'domeatoz' ? ((await sb.from('jimscanner_domeatoz_products').select('images').eq('idx', listing.source_goods_no).maybeSingle()).data?.images ?? []) : []
+  const thumbSrcs = [rep.vendorPath, rep.cdnPath, ...(g?.images_main ?? []), ...dzImages, ...(it.images || []).flatMap((i) => [i.vendorPath, i.cdnPath])]
+  const thumb = DRY ? { url: 'DRY-RUN(썸네일 생략)', note: 'dry: 생성 생략' } : await ensureThumb(thumbSrcs, listing.seller_product_id, { clean: useAiThumb(listing.source) })
   if (thumb.buf) { try { const { writeFileSync, mkdirSync } = await import('node:fs'); const dir = path.join(process.env.TEMP || '.', 'toss-thumbs'); mkdirSync(dir, { recursive: true }); writeFileSync(path.join(dir, `${listing.seller_product_id}.jpg`), thumb.buf) } catch { /* preview only */ } }
   const images = [{ type: 'THUMBNAIL', order: 0, url: thumb.url }]
   let order = 1
@@ -694,7 +699,7 @@ if (arg('rethumb')) {
     const rep = (it?.images || []).find((i) => i.imageType === 'REPRESENTATION') || (it?.images || [])[0]
     const srcUrl = arg('src') || rep?.vendorPath || rep?.cdnPath
     if (!srcUrl) { console.error('원본 대표이미지 없음 (--src= 로 지정)'); process.exit(1) }
-    const t = await ensureThumb(srcUrl, row.coupang_seller_product_id, { clean: true, strict: has('strict') })
+    const t = await ensureThumb(srcUrl, row.coupang_seller_product_id, { clean: useAiThumb(row.source), strict: has('strict') })
     thumbUrl = t.url
     const { writeFileSync } = await import('node:fs')
     const prev = path.join(process.env.TEMP || '.', `toss_thumb_${pid}.jpg`); writeFileSync(prev, t.buf)

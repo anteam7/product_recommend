@@ -18,7 +18,8 @@
  *   ⑤ 토스 송장 등록: toss_invoice_status='pending' & 송장·택배사 有
  *      → PUT /orders/products/delivery {orderProductId, deliveryCompany(한글명), trackingNumber}
  *      → 성공 registered(주문상태 자동 DELIVERING), 실패 failed + toss_invoice_error
- *   ⑥ runs update
+ *   ⑥ 매입처 품절·재입고 → 토스 재고(lib/toss-stock-mirror.mjs, 쿠팡 재고 싱크가 남긴 상태를 옮김) (2026-12-02)
+ *   ⑦ runs update
  *
  * 실행: node scripts/local-cron-toss-orders-sync.mjs [--dry(수집만, 전이·등록 안 함)]
  */
@@ -27,6 +28,8 @@ import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import { createClient } from '@supabase/supabase-js'
 import { tossOrders, tossSetOrderStatus, tossSetDelivery } from './lib/toss-api.mjs'
+import { runTossStockMirror } from './lib/toss-stock-mirror.mjs'
+import { logExecution } from './lib/execution-log.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const env = Object.fromEntries(
@@ -221,6 +224,22 @@ if (!DRY) {
       console.error(`  송장등록 실패 ${row.order_product_id}: ${JSON.stringify(r.error).slice(0, 200)}`)
     }
     await sleep(200)
+  }
+}
+
+// ─── ⑥ 매입처 품절·재입고 → 토스 재고 (2026-12-02 사장님 "매입처 품절건은 토스도 판매중지") — 실패해도 주문 동기화 결과는 그대로 기록 ───
+{
+  const t1 = Date.now(), task = '매입처 품절 → 토스 판매중지'
+  try {
+    const r = await runTossStockMirror(sb, { dry: DRY })
+    const summary = `판매중지 ${r.stopped} · 재개 ${r.resumed} · 재개 보류 ${r.held.length} · 실패 ${r.fails.length}`
+    errors += r.fails.length
+    console.log(`[toss-orders-sync] 토스 재고 맞춤: ${summary}`)
+    if (!DRY) await logExecution(sb, { kind: 'cron', source: 'toss-stock-mirror', task, status: r.fails.length ? 'fail' : r.held.length ? 'blocked' : 'ok', summary, durationMs: Date.now() - t1, output: { held: r.held.slice(0, 30), fails: r.fails.slice(0, 30) } })
+  } catch (e) {
+    errors++
+    console.error(`  토스 재고 맞춤 실패: ${e.message}`)
+    if (!DRY) await logExecution(sb, { kind: 'cron', source: 'toss-stock-mirror', task, status: 'fail', error: e.message, durationMs: Date.now() - t1 })
   }
 }
 
