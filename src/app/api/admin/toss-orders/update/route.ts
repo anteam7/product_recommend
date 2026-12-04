@@ -82,15 +82,16 @@ export async function POST(req: NextRequest) {
     changes.push('메모')
   }
 
-  // 매입처 주문번호 — ggsan: 숫자 10~18자리 / 유픽B2B(Cafe24): YYYYMMDD-NNNNNNN
+  // 매입처 주문번호 — 고도몰(건강산·화장품스토리·77바이오): 숫자 10~18자리 / Cafe24(유픽·웰루트 등): YYYYMMDD-NNNNNNN
+  // 도매아토즈: 숫자 13자리 + 영숫자(1790000000000ABCDEFGH) — 토스 주문은 자동 결제진행이 없어 손으로 넣는다
   if (body.ggsan_order_no !== undefined) {
     const raw = String(body.ggsan_order_no).replace(/\s/g, '')
     if (raw === '') {
       update.ggsan_order_no = null
       changes.push('매입처 주문번호 해제')
     } else {
-      if (!/^\d{10,18}$/.test(raw) && !/^\d{8}-\d{6,9}$/.test(raw)) {
-        return NextResponse.json({ error: '주문번호 형식 오류 — ggsan: 숫자 10~18자리 / 유픽: 20260612-0000123 형식' }, { status: 400 })
+      if (!/^\d{10,18}$/.test(raw) && !/^\d{8}-\d{6,9}$/.test(raw) && !/^\d{13}[A-Z0-9]{4,12}$/.test(raw)) {
+        return NextResponse.json({ error: '주문번호 형식 오류 — 건강산·화장품스토리·77바이오: 숫자 10~18자리 / 유픽·웰루트: 20260612-0000123 / 도매아토즈: 1790000000000ABCDEFGH 형식' }, { status: 400 })
       }
       update.ggsan_order_no = raw
       changes.push(`매입처 주문번호 ${raw}`)

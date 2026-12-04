@@ -55,8 +55,11 @@ export async function fetchUpickOrder(page, base, orderId) {
     await page.waitForTimeout(500)
     // 세션 만료 → 로그인 페이지로 튕김: '주문 없음'과 구분해 상위에서 회차 중단
     if (/member\/login/.test(page.url())) throw new Error('upick session expired')
-    r = await page.evaluate(() => {
+    r = await page.evaluate((expected) => {
     const norm = (s) => (s || '').replace(/\s+/g, ' ').trim()
+    // 없는 주문번호는 alert 뒤 직전에 보던 주문 화면으로 돌아간다(실측 2026-12-04) → 화면의 주문번호가 다르면 남의 송장이므로 '주문 없음'
+    const noCell = [...document.querySelectorAll('th')].find((th) => /^주문번호/.test(norm(th.textContent)))?.nextElementSibling
+    if (!norm(noCell?.textContent).includes(expected)) return { found: false, status: null, items: [] }
     let status = null
     for (const th of document.querySelectorAll('th')) {
       if (/주문처리상태/.test(th.textContent || '')) {
@@ -87,7 +90,7 @@ export async function fetchUpickOrder(page, base, orderId) {
     })
     const found = boxes.length > 0 || status != null
     return { found, status, items }
-    })
+    }, String(orderId))
   } finally {
     page.off('dialog', onDialog)
   }

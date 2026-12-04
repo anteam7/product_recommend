@@ -79,7 +79,7 @@ export function PurchaseCell({ id, status, orderedAt, ggsanOrderNo, needsAttenti
           disabled={saving}
           onClick={() => post({ purchase_status: 'ORDERED' })}
           className="px-2 py-0.5 rounded bg-emerald-600 text-white text-[11px] font-semibold hover:bg-emerald-700 disabled:opacity-60"
-          title="매입처 계좌로 이체를 마쳤으면 눌러주세요 — 발주완료로 전환되며, 이후 매시간 크론이 ggsan 송장을 감지해 토스에 자동 등록합니다"
+          title="매입처 계좌로 이체를 마쳤으면 눌러주세요 — 발주완료로 전환되며, 이후 매시간 크론이 매입처 송장을 감지해 토스에 자동 등록합니다"
         >
           ✓ 입금완료
         </button>

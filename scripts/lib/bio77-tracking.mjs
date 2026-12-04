@@ -14,6 +14,20 @@ import { chromium } from 'playwright'
 
 const CANCEL_LIKE_RE = /취소|반품|교환|환불/
 
+const DISPATCHED_BY_CODE = { d1: '배송중', d2: '배송완료', s1: '구매확정' }
+
+/**
+ * 주문상태 칸 글자 + tr 의 data-order-status → {status, carrier}.
+ * 배송중은 "배송중 (CJ택배)", 배송완료(d2)가 되면 상태어가 빠지고 "CJ택배" 만 남는다(실측 2026-12-04, 3건).
+ */
+export function parseBio77Status(emText, code) {
+  const text = String(emText ?? '').replace(/\s+/g, ' ').trim()
+  const inParen = /\(([^)]+)\)/.exec(text)?.[1].trim() ?? null
+  const bare = text.replace(/\([^)]*\)/g, '').trim()
+  if (!inParen && /택배|대한통운/.test(bare)) return { status: DISPATCHED_BY_CODE[code] ?? null, carrier: bare }
+  return { status: bare || null, carrier: inParen }
+}
+
 /** 세션 열고 fn(page, base) 실행 후 닫는다. 로그인 실패 시 throw. */
 export async function withBio77Session(env, fn) {
   const base = (env.BIO77_BASE_URL || 'https://77bio.co.kr').replace(/\/+$/, '')
@@ -50,7 +64,7 @@ export async function fetchBio77Order(page, base, orderNo) {
   const r = await page.evaluate((expectedOrderNo) => {
     const norm = (s) => (s || '').replace(/\s+/g, ' ').trim()
     const tr = document.querySelector(`tr[data-order-no="${CSS.escape(String(expectedOrderNo))}"]`)
-    if (!tr) return { found: false, status: null, carrier: null, invoiceRaw: null }
+    if (!tr) return { found: false, emText: null, code: null, invoiceRaw: null }
     // 주문상태 열 index는 thead 헤더 텍스트로 확정(마크업 변경/열순서 변동에도 안전).
     const headers = [...(tr.closest('table')?.querySelectorAll('thead th') ?? [])]
     let statusIdx = headers.findIndex((th) => /주문상태/.test(th.textContent || ''))
@@ -58,16 +72,14 @@ export async function fetchBio77Order(page, base, orderNo) {
     const statusTd = tr.children[statusIdx] || null
     const emText = norm(statusTd?.querySelector('em')?.textContent)
     const invoiceRaw = statusTd?.querySelector('button[data-invoice-no]')?.getAttribute('data-invoice-no') || null
-    const carrierMatch = emText.match(/\(([^)]+)\)/)
-    const carrier = carrierMatch ? carrierMatch[1].trim() : null
-    const status = norm(emText.replace(/\([^)]*\)/, '')) || null
-    return { found: true, status, carrier, invoiceRaw }
+    return { found: true, emText, code: tr.getAttribute('data-order-status'), invoiceRaw }
   }, orderNo)
+  const { status, carrier } = parseBio77Status(r.emText, r.code)
   return {
     found: r.found,
-    status: r.status,
-    cancelLike: !!(r.status && CANCEL_LIKE_RE.test(r.status)),
-    carrier: r.carrier,
+    status,
+    cancelLike: !!(status && CANCEL_LIKE_RE.test(status)),
+    carrier,
     invoiceRaw: r.invoiceRaw,
   }
 }

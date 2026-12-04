@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 로컬 cron — 토스쇼핑 주문 수집 + 발주확인 + ggsan 송장 추적 + 토스 송장 등록 (P2)
+ * 로컬 cron — 토스쇼핑 주문 수집 + 발주확인 + 매입처 송장 추적 + 토스 송장 등록 (P2)
  * canon: docs/plan-toss-shopping.md §3
  *
  * Windows 작업 "Toss-Orders-Sync" 매시간 실행 (:17 — 쿠팡 :03/:33, ggsan-sync 오프셋과 분리).
@@ -12,16 +12,17 @@
  *      멱등: 이미 있는 행의 매입 추적 컬럼(purchase_*, ggsan_*, supplier_*)은 건드리지 않음
  *   ③ 발주확인: order_status=PAID → PUT /orders/products/status PREPARING_PRODUCT (≤100 배치)
  *      (발송기한 페널티 방지 1단계 — 발주 자체는 어드민 결제진행/원격 큐)
- *   ④ ggsan 추적: purchase ORDERED/SHIPPED & ggsan_order_no 有 & toss_invoice_status in (none,pending,failed)
- *      → order_view 파싱(local-cron-ggsan-sync 와 동일) → 취소/반품 needs_attention, 실결제액 기록,
- *        송장 발견 시 SHIPPED + toss_invoice_status='pending'
+ *   ④ 매입처 추적(2026-12-04 건강산만 → 등록표 전 매입처): toss_invoice_status in (none,pending,failed) & purchase AWAITING_DEPOSIT/ORDERED/SHIPPED
+ *      → 쿠팡 크론과 같은 등록표(lib/supplier-trackers.mjs)로 매입처별 주문상세 조회, 판정은 lib/toss-order-tracking.mjs
+ *        송장 발견 → SHIPPED + toss_invoice_status='pending' · 취소/반품·주문 못 찾음·번호 미입력·미지원 매입처 → needs_attention
+ *        토스에 이미 송장이 있으면(파트너센터 수동 등록) 조회 없이 registered
  *   ⑤ 토스 송장 등록: toss_invoice_status='pending' & 송장·택배사 有
  *      → PUT /orders/products/delivery {orderProductId, deliveryCompany(한글명), trackingNumber}
  *      → 성공 registered(주문상태 자동 DELIVERING), 실패 failed + toss_invoice_error
  *   ⑥ 매입처 품절·재입고 → 토스 재고(lib/toss-stock-mirror.mjs, 쿠팡 재고 싱크가 남긴 상태를 옮김) (2026-12-02)
  *   ⑦ runs update
  *
- * 실행: node scripts/local-cron-toss-orders-sync.mjs [--dry(수집만, 전이·등록 안 함)]
+ * 실행: node scripts/local-cron-toss-orders-sync.mjs [--dry]   --dry: 주문 수집과 매입처 조회만, 발주확인·추적 기록·송장 등록은 안 함(갱신값 출력)
  */
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -30,6 +31,7 @@ import { createClient } from '@supabase/supabase-js'
 import { tossOrders, tossSetOrderStatus, tossSetDelivery } from './lib/toss-api.mjs'
 import { runTossStockMirror } from './lib/toss-stock-mirror.mjs'
 import { logExecution } from './lib/execution-log.mjs'
+import { runTossTracking, registerTossInvoices } from './lib/toss-order-tracking.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const env = Object.fromEntries(
@@ -139,92 +141,17 @@ if (!DRY) {
   }
 }
 
-// ─── ④ ggsan 송장 추적 (local-cron-ggsan-sync 와 동일 파서) ───
-const GGSAN_BASE = env.GGSAN_BASE_URL || 'https://www.ggsan.com'
-const CARRIER_SNO_TO_NAME = { 8: 'CJ대한통운' } // 토스 deliveryCompany 는 한글명 그대로 사용
-const ORDER_STATUS_KEYWORDS = ['입금대기', '결제완료', '상품준비중', '배송중', '배송완료', '구매확정', '취소', '반품', '교환', '환불']
-const FALLBACK_SAFE_STATUSES = ['입금대기', '결제완료', '상품준비중', '배송중', '배송완료']
-const cookies = new Map()
-function setCookies(h) { if (!h) return; for (const part of h.split(/,(?=[^;]+=)/)) { const [kv] = part.split(';'); const eq = kv.indexOf('='); if (eq < 0) continue; cookies.set(kv.slice(0, eq).trim(), kv.slice(eq + 1).trim()) } }
-async function ggsanFetch(url, init = {}) {
-  const res = await fetch(url, { redirect: 'manual', ...init, headers: { 'User-Agent': 'Mozilla/5.0', 'Accept-Language': 'ko-KR,ko;q=0.9', Cookie: [...cookies].map(([k, v]) => `${k}=${v}`).join('; '), ...(init.headers || {}) } })
-  setCookies(res.headers.get('set-cookie'))
-  return res
-}
-async function ggsanLogin() {
-  await ggsanFetch(`${GGSAN_BASE}/member/login.php`)
-  const r = await ggsanFetch(`${GGSAN_BASE}/member/login_ps.php`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Referer: `${GGSAN_BASE}/member/login.php` }, body: new URLSearchParams({ loginId: env.GGSAN_USER, loginPwd: env.GGSAN_PASS, saveId: 'y', returnUrl: `${GGSAN_BASE}/main/index.php` }).toString() })
-  if (!/main\/index\.php/.test(await r.text())) throw new Error('ggsan login failed')
-}
-function parseOrderView(html) {
-  const invoiceNo = /data-invoice-no=["']([^"']+)/.exec(html)?.[1]?.trim() ?? null
-  const carrierSno = /data-invoice-company-sno=["']([^"']+)/.exec(html)?.[1]?.trim() ?? null
-  let orderStatus = null
-  const afterName = html.includes('order-name') ? html.slice(html.indexOf('order-name')) : html
-  const emMatch = afterName.match(/<em>\s*([^<]+?)\s*<\/em>/)
-  if (emMatch) { const t = emMatch[1].replace(/\s+/g, ''); if (ORDER_STATUS_KEYWORDS.includes(t)) orderStatus = t }
-  if (!orderStatus) for (const kw of FALLBACK_SAFE_STATUSES) { if (afterName.includes(kw)) { orderStatus = kw; break } }
-  const actualPaid = (() => { const m = /class=["']total_pay_money["']\s*>\s*([\d,]+)\s*원/.exec(html); return m ? parseInt(m[1].replace(/,/g, ''), 10) : null })()
-  return { invoiceNo, carrierSno, orderStatus, actualPaid }
-}
-
-const { data: targets } = await sb.from('jimscanner_toss_orders')
-  .select('id, order_product_id, ggsan_order_no, purchase_status, toss_invoice_status, ggsan_invoice_number, ggsan_carrier_name, purchase_total_cost')
-  .in('toss_invoice_status', ['none', 'pending', 'failed'])
-  .in('purchase_status', ['ORDERED', 'SHIPPED'])
-  .not('ggsan_order_no', 'is', null)
-  .limit(100)
-
-if ((targets ?? []).length && !DRY) {
-  let loggedIn = false
-  try { await ggsanLogin(); loggedIn = true } catch (e) { errors++; console.error('  ggsan 로그인 실패 — 추적 스킵:', e.message) }
-  if (loggedIn) {
-    for (const row of targets) {
-      try {
-        const res = await ggsanFetch(`${GGSAN_BASE}/mypage/order_view.php?orderNo=${encodeURIComponent(row.ggsan_order_no)}`)
-        const html = await res.text()
-        const parsed = parseOrderView(html)
-        tracked++
-        const update = { ggsan_order_status: parsed.orderStatus, ggsan_last_checked_at: new Date().toISOString(), updated_at: new Date().toISOString() }
-        if (parsed.orderStatus && /취소|반품|교환|환불/.test(parsed.orderStatus)) { update.needs_attention = true; update.attention_reason = `ggsan ${parsed.orderStatus}` }
-        if (parsed.actualPaid && !row.purchase_total_cost) { update.ggsan_actual_paid = parsed.actualPaid; update.purchase_total_cost = parsed.actualPaid }
-        if (parsed.invoiceNo) {
-          const carrierName = parsed.carrierSno != null ? (CARRIER_SNO_TO_NAME[parsed.carrierSno] ?? null) : null
-          update.ggsan_invoice_number = parsed.invoiceNo
-          update.ggsan_carrier_name = carrierName
-          if (!row.ggsan_invoice_number) update.ggsan_shipped_at = new Date().toISOString()
-          update.purchase_status = 'SHIPPED'
-          if (carrierName) { if (row.toss_invoice_status !== 'registered') update.toss_invoice_status = 'pending' }
-          else { update.needs_attention = true; update.attention_reason = `택배사 미매핑(sno ${parsed.carrierSno ?? 'X'})` }
-        }
-        await sb.from('jimscanner_toss_orders').update(update).eq('id', row.id)
-        await sleep(300)
-      } catch (e) { errors++; console.error(`  추적 실패 ${row.ggsan_order_no}: ${e.message}`) }
-    }
-  }
-}
-
-// ─── ⑤ 토스 송장 등록 (pending → registered/failed) ───
+// ─── ④ 매입처 송장 추적 → ⑤ 토스 송장 등록 (lib/toss-order-tracking.mjs) ───
+const problems = []
+try {
+  const r = await runTossTracking(sb, env, { dry: DRY, deadlineAt: t0 + 10 * 60_000 }) // 작업 제한 30분 안에서 ⑤·⑥ 시간을 남긴다
+  tracked = r.tracked; errors += r.errors; problems.push(...r.problems)
+} catch (e) { errors++; problems.push(e.message); console.error(`  송장 추적 실패: ${e.message}`) }
 if (!DRY) {
-  const { data: pend } = await sb.from('jimscanner_toss_orders')
-    .select('id, order_product_id, ggsan_invoice_number, ggsan_carrier_name')
-    .eq('toss_invoice_status', 'pending')
-    .not('ggsan_invoice_number', 'is', null)
-    .not('ggsan_carrier_name', 'is', null)
-    .limit(50)
-  for (const row of pend ?? []) {
-    const r = await tossSetDelivery(row.order_product_id, row.ggsan_carrier_name, String(row.ggsan_invoice_number).replace(/-/g, ''))
-    if (r.ok) {
-      invoiceOk++
-      await sb.from('jimscanner_toss_orders').update({ toss_invoice_status: 'registered', toss_invoice_registered_at: new Date().toISOString(), order_status: 'DELIVERING', toss_invoice_error: null, updated_at: new Date().toISOString() }).eq('id', row.id)
-    } else {
-      invoiceErr++
-      // 진행 중 클레임이면 실패함(스펙) — needs_attention 으로 표면화
-      await sb.from('jimscanner_toss_orders').update({ toss_invoice_status: 'failed', toss_invoice_error: JSON.stringify(r.error).slice(0, 500), needs_attention: true, attention_reason: '토스 송장등록 실패', updated_at: new Date().toISOString() }).eq('id', row.id)
-      console.error(`  송장등록 실패 ${row.order_product_id}: ${JSON.stringify(r.error).slice(0, 200)}`)
-    }
-    await sleep(200)
-  }
+  try {
+    const r = await registerTossInvoices(sb, tossSetDelivery)
+    invoiceOk = r.ok; invoiceErr = r.failed; errors += r.errors
+  } catch (e) { errors++; problems.push(e.message); console.error(`  송장 등록 실패: ${e.message}`) }
 }
 
 // ─── ⑥ 매입처 품절·재입고 → 토스 재고 (2026-12-02 사장님 "매입처 품절건은 토스도 판매중지") — 실패해도 주문 동기화 결과는 그대로 기록 ───
@@ -243,4 +170,5 @@ if (!DRY) {
   }
 }
 
-await finish('success', errors > 0 ? `${errors}건 부분 오류` : null)
+// 매입처 접속·조회 실패는 error 로 남겨 감시(에이전트 틱)에 보이게 한다 — 쿠팡 크론과 같은 기준
+await finish(problems.length ? 'error' : 'success', problems.length ? problems.join(' | ') : errors > 0 ? `${errors}건 부분 오류` : null)
