@@ -31,6 +31,7 @@ Agent = Model + Harness
 
 - 작업 전 반드시 `AGENTS.md` → 관련 `docs/*.md` 순으로 읽기
 - 방향 충돌 시 `platform_direction.md`가 최우선 문서
+- 사용자가 방향을 정하면 `docs/decisions/`에, 조사 결과는 `docs/research/`에, 진행 상황은 `docs/status.md`에 남긴다. 규칙은 `docs/README.md`
 - 소스코드 변경 후 반드시 `npm run build` 검증
 - implementer cron이 도는 레포이므로, 코드 수정 후엔 **다음 cron 전에 커밋 여부를 사용자에게 먼저 확인**
 
@@ -65,7 +66,7 @@ Agent = Model + Harness
 
 | 폴더/파일 | 역할 |
 |-----------|------|
-| `docs/` | 하네스 지식 기반 (아키텍처, 로드맵, 스택, DB, 트렌드 레이더 설계) |
+| `docs/` | 목표·진행 상황·결정 기록·자료조사(`docs/README.md`부터) + 하네스 지식 기반 (아키텍처, 로드맵, 스택, DB, 트렌드 레이더 설계) |
 | `src/app/admin/(dashboard)/` | 어드민 UI (사이드바 = 실제 정체성) |
 | `src/app/api/cron/` | 쿠팡 재고·주문 동기화 + 트렌드 수집 크론 |
 | `scripts/` | 쿠팡 등록·보정·진단 + ggsan 소싱 운영 스크립트 |
