@@ -48,6 +48,7 @@ npm run build  # 배포 전 검증
 
 ## 문서
 
+- [`docs/README.md`](./docs/README.md) — **무엇을 왜 하는지: 목표, 진행 상황, 결정 기록, 자료조사**
 - `platform_direction.md` — **최우선 방향 정의서**
 - `CLAUDE.md` / `AGENTS.md` — 하네스 규칙·목차
 - `docs/` — 아키텍처, 로드맵, 스택, DB, 트렌드 레이더 설계
